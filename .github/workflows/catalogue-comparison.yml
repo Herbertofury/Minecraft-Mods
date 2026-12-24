@@ -1,0 +1,32 @@
+name: Catalogue comparison checks
+on:
+  pull_request:
+    paths:
+      - 'docs/index.html'
+      - 'docs/test-*.cjs'
+      - 'docs/test-compare-keyboard.py'
+      - 'docs/catalogue-index.json'
+      - 'docs/details-*.json'
+      - '.github/workflows/catalogue-comparison.yml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise existing catalogue contracts and comparison state
+        run: |
+          for test in docs/test-*.cjs; do node "$test" || exit; done
+      - name: Exercise keyboard interaction in Chromium
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python docs/test-compare-keyboard.py
