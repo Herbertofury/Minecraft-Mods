@@ -2,11 +2,25 @@
 from pathlib import Path
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parent
-with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(ROOT))) as http:
+index_requested = Event()
+release_index = Event()
+
+
+class DelayedCatalogueHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/catalogue-index.json"):
+            index_requested.set()
+            if not release_index.wait(timeout=15):
+                self.send_error(504, "synthetic catalogue load timeout")
+                return
+        super().do_GET()
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), partial(DelayedCatalogueHandler, directory=str(ROOT))) as http:
     thread = Thread(target=http.serve_forever, daemon=True)
     thread.start()
     try:
@@ -14,9 +28,25 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
             browser = pw.chromium.launch()
             try:
                 page = browser.new_page(viewport={"width": 1280, "height": 900})
-                page.goto(f"http://127.0.0.1:{http.server_port}/")
+                url = f"http://127.0.0.1:{http.server_port}/"
+                try:
+                    page.goto(url, wait_until="domcontentloaded")
+                    assert index_requested.wait(timeout=5)
+                    expect(page.locator("#count")).to_have_text("Loading catalogue…")
+                    expect(page.locator("#more")).not_to_be_visible()
+                    expect(page.get_by_role("button", name="Show 30 more")).to_have_count(0)
+                finally:
+                    release_index.set()
                 cards = page.locator("article.card")
                 expect(cards.first).to_be_visible()
+                expect(page.locator("#more")).to_be_visible()
+                title = cards.first.locator("h3").inner_text()
+                details = cards.first.get_by_role("button", name="Read details")
+                details.click()
+                expect(page.get_by_role("dialog", name=title, exact=True)).to_be_visible()
+                page.locator("#close").click()
+                expect(details).to_be_focused()
+                print("PASS real browser loading pagination hidden and detail dialog named by visible heading")
                 buttons = [cards.nth(i).locator(".actions button").nth(1) for i in range(4)]
                 for i in range(3):
                     button = buttons[i]
@@ -44,6 +74,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
                 expect(fourth).to_have_attribute("aria-pressed", "true")
                 expect(page.locator("#comparecount")).to_have_text("3 of 3 selected")
                 page.locator("#compare").click()
+                expect(page.get_by_role("dialog", name="Compare research entries", exact=True)).to_be_visible()
                 expect(page.locator("#detail .comparetable")).to_be_visible()
                 expect(page.locator("#detail .comparetable tr").first.locator("th")).to_have_count(4)
                 page.locator("#close").click()
@@ -67,8 +98,14 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
                 expect(page.locator("#comparecount")).to_have_text("3 of 3 selected")
                 page.locator("#search").fill("zzzz-no-matching-entry-20261224")
                 expect(cards).to_have_count(0)
+                expect(more).not_to_be_visible()
+                expect(page.get_by_role("button", name="Show 30 more")).to_have_count(0)
+                page.locator("#search").fill(title)
+                expect(cards).to_have_count(1)
+                expect(more).not_to_be_visible()
                 page.locator("#search").fill("")
                 expect(cards).to_have_count(30)
+                expect(more).to_be_visible()
                 expect(cards.first.locator(".actions button").nth(1)).to_have_attribute("aria-pressed", "true")
                 print("PASS real browser append-only pagination, focus into new results, selection and filter reset")
                 clear = page.locator("#clearcompare")
@@ -94,6 +131,14 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
                 expect(cards).to_have_count(30)
                 expect(page.locator(".actions button[aria-pressed=true]")).to_have_count(0)
                 print("PASS real browser comparison Clear preserves cards and focus; hidden selected cards return focus to search")
+                error_page = browser.new_page(viewport={"width": 1280, "height": 900})
+                error_page.route("**/catalogue-index.json?*", lambda route: route.fulfill(status=503))
+                error_page.goto(url)
+                expect(error_page.locator("#count")).to_have_text("Catalogue unavailable")
+                expect(error_page.locator("#more")).not_to_be_visible()
+                expect(error_page.get_by_role("button", name="Show 30 more")).to_have_count(0)
+                error_page.close()
+                print("PASS real browser unavailable/empty/single-result pagination hidden, named comparison and available paging retained")
             finally:
                 browser.close()
     finally:
