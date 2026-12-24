@@ -139,6 +139,50 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(DelayedCatalogueHandler, dire
                 expect(error_page.get_by_role("button", name="Show 30 more")).to_have_count(0)
                 error_page.close()
                 print("PASS real browser unavailable/empty/single-result pagination hidden, named comparison and available paging retained")
+
+                malformed_page = browser.new_page(viewport={"width": 1280, "height": 900})
+                fixture_id = "a" * 32
+                fixture_index = {
+                    "aliases": {}, "categories": ["Test"], "source_record_count": 1,
+                    "merged_source_row_count": 0, "records": [{
+                        "id": fixture_id, "name": "Synthetic source record", "categories": ["Test"],
+                        "ecosystems": [], "edition": "Java", "type": "mod", "favorite": False,
+                    }],
+                }
+                fixture_detail = {
+                    "name": "Synthetic source record", "record_type": "mod", "categories": ["Test"],
+                    "evidence_level": "Imported", "identity_review": "Synthetic only",
+                    "source_records": [{
+                        "name": "Synthetic historical evidence", "reason": "Preserved provenance",
+                        "source_urls": ["https://example.com/first", "archived-source-not-a-url",
+                                        "https://", "javascript:alert(1)", None, "http://example.org/last"],
+                    }],
+                }
+                malformed_page.route("**/catalogue-index.json?*",
+                                     lambda route: route.fulfill(json=fixture_index))
+                malformed_page.route("**/details-a.json?*",
+                                     lambda route: route.fulfill(json={fixture_id: fixture_detail}))
+                malformed_page.goto(url)
+                opener = malformed_page.get_by_role("button", name="Read details")
+                opener.click()
+                dialog = malformed_page.get_by_role("dialog", name="Synthetic source record")
+                expect(dialog.get_by_text("Synthetic historical evidence", exact=True)).to_be_visible()
+                expect(dialog.get_by_text("Preserved provenance", exact=True)).to_be_visible()
+                expect(dialog.get_by_role("link", name="Source 1 · example.com")).to_have_attribute(
+                    "href", "https://example.com/first")
+                expect(dialog.get_by_role("link", name="Source 6 · example.org")).to_have_attribute(
+                    "href", "http://example.org/last")
+                for label in ("Source 2 · Unavailable link: archived-source-not-a-url",
+                              "Source 3 · Unavailable link: https://",
+                              "Source 4 · Unavailable link: javascript:alert(1)",
+                              "Source 5 · Unavailable link"):
+                    expect(dialog.get_by_text(label, exact=True)).to_be_visible()
+                    expect(dialog.get_by_role("link", name=label, exact=True)).to_have_count(0)
+                expect(dialog.get_by_text("Details could not load.", exact=False)).to_have_count(0)
+                malformed_page.locator("#close").click()
+                expect(opener).to_be_focused()
+                malformed_page.close()
+                print("PASS real browser malformed archived links stay inert without discarding source evidence")
             finally:
                 browser.close()
     finally:
