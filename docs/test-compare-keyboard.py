@@ -49,6 +49,28 @@ with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, dir
                 page.locator("#close").click()
                 expect(page.locator("#detail")).not_to_be_visible()
                 print("PASS real browser keyboard comparison selection and three-item comparison")
+                assert cards.count() == 30
+                original_first = cards.first.element_handle()
+                assert original_first is not None
+                more = page.locator("#more")
+                more.focus()
+                more.press("Enter")
+                expect(cards).to_have_count(60)
+                assert page.evaluate("(node) => node === document.querySelector('article.card')", original_first)
+                expect(cards.first.locator(".actions button").nth(1)).to_have_attribute("aria-pressed", "true")
+                expect(cards.nth(30).locator(".actions button").first).to_be_focused()
+                more.focus()
+                more.press("Space")
+                expect(cards).to_have_count(90)
+                assert page.evaluate("(node) => node === document.querySelector('article.card')", original_first)
+                expect(cards.nth(60).locator(".actions button").first).to_be_focused()
+                expect(page.locator("#comparecount")).to_have_text("3 of 3 selected")
+                page.locator("#search").fill("zzzz-no-matching-entry-20261224")
+                expect(cards).to_have_count(0)
+                page.locator("#search").fill("")
+                expect(cards).to_have_count(30)
+                expect(cards.first.locator(".actions button").nth(1)).to_have_attribute("aria-pressed", "true")
+                print("PASS real browser append-only pagination, focus into new results, selection and filter reset")
             finally:
                 browser.close()
     finally:
